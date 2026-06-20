@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">SheSafe</string>
+    <string name="accessibility_service_label">SheSafe visible chat reader</string>
+    <string name="notification_service_label">SheSafe notification reader</string>
+</resources>

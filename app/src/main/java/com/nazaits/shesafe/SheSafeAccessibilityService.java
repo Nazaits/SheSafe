@@ -1,0 +1,199 @@
+package com.nazaits.shesafe;
+
+import android.accessibilityservice.AccessibilityService;
+import android.os.Build;
+import android.util.Log;
+import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityNodeInfo;
+
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+
+public class SheSafeAccessibilityService extends AccessibilityService {
+    private static final String TAG = "SheSafeAccess";
+    private static final int MAX_NODE_TEXTS = 80;
+    private PetOverlayController overlay;
+    private MessageStore store;
+    private RiskAnalyzer analyzer;
+    private ConversationDetector conversationDetector;
+    private String activeMonitoredPackage;
+
+    @Override
+    protected void onServiceConnected() {
+        super.onServiceConnected();
+        overlay = new PetOverlayController(this);
+        store = new MessageStore(this);
+        analyzer = new RiskAnalyzer();
+        conversationDetector = new ConversationDetector();
+    }
+
+    @Override
+    public void onAccessibilityEvent(AccessibilityEvent event) {
+        if (event == null) {
+            return;
+        }
+
+        String packageName = event.getPackageName() == null
+                ? null
+                : event.getPackageName().toString();
+
+        if (!MonitoredApps.isMonitored(packageName)) {
+            if (event.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+                    && activeMonitoredPackage != null
+                    && overlay != null) {
+                activeMonitoredPackage = null;
+                overlay.hide();
+            }
+            return;
+        }
+
+        activeMonitoredPackage = packageName;
+        if (overlay != null) {
+            overlay.showCalm();
+        }
+
+        List<String> texts = new ArrayList<>();
+        collectEventText(event, texts);
+
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root != null) {
+            CharSequence rootPackage = root.getPackageName();
+            if (rootPackage != null && !MonitoredApps.isMonitored(rootPackage.toString())) {
+                root.recycle();
+                renderCurrentRisk();
+                return;
+            }
+            collectText(root, texts, new HashSet<>());
+            root.recycle();
+        }
+
+        if (texts.isEmpty()) {
+            Log.d(TAG, "No text exposed by " + packageName + " event=" + event.getEventType());
+            renderCurrentRisk();
+            return;
+        }
+
+        List<MessageEvent> currentBatch = new ArrayList<>();
+        String sourceApp = MonitoredApps.friendlyName(packageName);
+        if (!conversationDetector.isChatThread(sourceApp, texts)) {
+            Log.d(TAG, "Ignored non-chat screen from " + packageName);
+            renderHighestRisk(currentBatch);
+            return;
+        }
+        String conversation = conversationDetector.detect(sourceApp, texts);
+        for (String text : texts) {
+            if (MessageClassifier.isMessageLike(text)) {
+                MessageEvent message = new MessageEvent(
+                        "Open chat risk",
+                        text,
+                        sourceApp,
+                        conversation,
+                        null
+                );
+                currentBatch.add(message);
+                RiskAssessment singleMessageRisk = analyzer.assess(java.util.Arrays.asList(message));
+                if (singleMessageRisk.score >= 15) {
+                    store.append(message);
+                }
+            }
+        }
+
+        Log.d(TAG, "Captured " + texts.size() + " text values from "
+                + packageName + ", evaluated " + currentBatch.size()
+                + " open-chat candidates and persisted risky text only");
+        renderHighestRisk(currentBatch);
+    }
+
+    @Override
+    public void onInterrupt() {
+        if (overlay != null) {
+            overlay.hide();
+        }
+    }
+
+    @Override
+    public void onDestroy() {
+        if (overlay != null) {
+            overlay.hide();
+        }
+        super.onDestroy();
+    }
+
+    private void collectEventText(AccessibilityEvent event, List<String> output) {
+        for (CharSequence item : event.getText()) {
+            addText(item, output);
+        }
+        addText(event.getContentDescription(), output);
+    }
+
+    private void collectText(
+            AccessibilityNodeInfo node,
+            List<String> output,
+            Set<String> seen
+    ) {
+        if (node == null || output.size() >= MAX_NODE_TEXTS) {
+            return;
+        }
+
+        addNodeText(node.getText(), output, seen);
+        addNodeText(node.getContentDescription(), output, seen);
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            addNodeText(node.getHintText(), output, seen);
+            addNodeText(node.getTooltipText(), output, seen);
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            addNodeText(node.getPaneTitle(), output, seen);
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            addNodeText(node.getStateDescription(), output, seen);
+        }
+
+        for (int index = 0; index < node.getChildCount(); index++) {
+            AccessibilityNodeInfo child = node.getChild(index);
+            collectText(child, output, seen);
+            if (child != null) {
+                child.recycle();
+            }
+        }
+    }
+
+    private void addText(CharSequence text, List<String> output) {
+        if (text == null || output.size() >= MAX_NODE_TEXTS) {
+            return;
+        }
+        String value = text.toString().trim();
+        if (!value.isEmpty() && value.length() <= 500) {
+            output.add(value);
+        }
+    }
+
+    private void addNodeText(CharSequence text, List<String> output, Set<String> seen) {
+        if (text == null || output.size() >= MAX_NODE_TEXTS) {
+            return;
+        }
+        String value = text.toString().trim();
+        if (!value.isEmpty() && value.length() <= 500 && seen.add(value)) {
+            output.add(value);
+        }
+    }
+
+    private void renderCurrentRisk() {
+        RiskAssessment assessment = analyzer.assess(store.recentMessages());
+        if (overlay != null) {
+            overlay.showRisk(assessment);
+        }
+    }
+
+    private void renderHighestRisk(List<MessageEvent> currentBatch) {
+        RiskAssessment batchAssessment = analyzer.assess(currentBatch);
+        if (overlay != null) {
+            overlay.showRisk(batchAssessment);
+        }
+    }
+
+}

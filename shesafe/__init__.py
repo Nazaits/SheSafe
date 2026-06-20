@@ -1,0 +1,1 @@
+"""SheSafe hackathon prototype package."""

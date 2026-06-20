@@ -25,7 +25,14 @@ dist/
 build/
 *.o
 *.a
+.gradle/
+local.properties
+app/build/
+captures/
 
 # Logs
 *.log
 npm-debug.log*
+
+# Local prototype message storage
+data/
