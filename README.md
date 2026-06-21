@@ -1,57 +1,47 @@
 # SheSafe
 
-SheSafe is a hackathon prototype for early risk detection in harmful chat
-interactions. The product idea is a friendly cat-like companion that watches a
-recent stream of messages, stores them locally, and gently alerts the user when
-the conversation shows signs of coercion, threats, stalking, isolation, or
-boundary pressure.
+SheSafe is a companion-style mobile app prototype for early risk detection in
+harmful chat interactions. The product idea is a friendly cat-like assistant
+that reviews the user's own conversations, detects pressure patterns, and
+surfaces gentle warnings before situations escalate.
 
-This repo contains both:
+This repository currently contains:
 
 - A native Android prototype in `app/`.
-- A Python backend prototype in `app.py` for quick command-line testing.
+- A lightweight Python command-line prototype in `app.py` and `shesafe/`.
+- A Python AI pipeline in `src/shesafe_ai/` for data formatting, training,
+  inference, evaluation, and companion-friendly alerts.
 
-## Prototype Features
+## Risk Signals
 
-- Ingest one message at a time from the command line.
-- Ingest a demo chat from a text file.
-- Store every new message immediately in `data/messages.txt`.
-- Store structured events in `data/messages.jsonl`.
-- Deduplicate repeated messages with hashes.
-- Keep a rolling buffer of the last 50 messages for analysis.
-- Score risk with explainable safety signals.
-- Generate a gentle companion response for the user.
+The AI pipeline predicts multi-label risk categories from recent chat windows:
 
-## Quick Start
+- `love_bombing`
+- `secrecy`
+- `isolation`
+- `boundary_pressure`
+- `sexual_pressure`
+- `threat_blackmail`
 
-### Android App
+The Android and lightweight Python prototypes also include explainable rule
+signals for threats, control, isolation, coercion, sexual pressure, aggression,
+and stalking.
 
-Open this folder in Android Studio:
+## Android Prototype
 
-```text
-C:\Users\HP01\Desktop\sheSafe\SheSafe
-```
+Open this folder in Android Studio, let Gradle sync, connect a phone with USB
+debugging enabled, and press Run.
 
-Then:
-
-1. Let Android Studio sync Gradle.
-2. Connect an Android phone with USB debugging enabled.
-3. Press Run.
-4. In the app, tap `Run Risky Demo Chat` to show the cat companion risk alert.
-5. Tap `Open Accessibility Settings` and enable `SheSafe visible chat reader`.
-6. Tap `Open Notification Access Settings` and enable `SheSafe notification reader`.
-7. Close the SheSafe screen and open WhatsApp, Instagram, Telegram, or Viber.
-
-The main SheSafe screen is only for setup and manual testing. The intended
-phone behavior is silent: Android services monitor supported chat apps in the
+The main SheSafe screen is for setup and manual testing. The intended phone
+behavior is silent: Android services monitor supported chat apps in the
 background, and a small reacting cat overlay appears only while a supported chat
-app is on screen. Incoming notification previews are also stored silently when
-notification access is enabled.
+app is on screen.
 
-### Python Prototype
+## Python Prototype
+
+Run a single message through the command-line prototype:
 
 ```powershell
-cd C:\Users\HP01\Desktop\sheSafe\SheSafe
 python app.py --sender "Alex" --app "WhatsApp" --message "Who are you with?"
 ```
 
@@ -61,41 +51,112 @@ Run the included demo:
 python app.py --sender "Alex" --app "WhatsApp" --file samples\risky_chat.txt --show-buffer
 ```
 
-Interactive mode:
+## AI Setup
+
+Use a virtual environment before installing ML dependencies. If your local
+Python install has package issues, use Python 3.11 or 3.12 for the model stack.
 
 ```powershell
-python app.py --sender "Alex" --app "Demo"
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+python -m pip install -e .
 ```
 
-## Message Event Shape
+Install the full ML stack when you are ready to train or run a fine-tuned model:
 
-Both prototypes use this message shape:
+```powershell
+python -m pip install -r requirements.txt
+```
+
+For training, use a CUDA-enabled PyTorch install. The training command refuses
+CPU training by default.
+
+```powershell
+python -c "import torch; print(torch.__version__); print(torch.cuda.is_available()); print(torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'NO CUDA')"
+```
+
+## Data Format
+
+Training data is JSONL or a JSON array, one chat window per record:
 
 ```json
-{
-  "sender": "Alex",
-  "text": "Who are you with?",
-  "source_app": "WhatsApp",
-  "timestamp": "2026-06-20T17:30:00Z"
-}
+{"id":"example_001","messages":[{"sender":"me","message":"I said no."},{"sender":"them","message":"Come on, prove you trust me."}],"labels":{"love_bombing":0,"secrecy":0,"isolation":0,"boundary_pressure":1,"sexual_pressure":0,"threat_blackmail":0}}
 ```
 
-## Android Integration Notes
+Raw user conversations should stay local and must not be committed. The
+`data/raw/`, `data/private/`, `models/`, and `runs/` paths are ignored by git.
 
-The Android prototype includes:
+See [data/README.md](data/README.md) for the dataset layout.
 
-- `MainActivity` for setup, dashboard refresh, risk incidents, and captured logs.
-- `SheSafeAccessibilityService` for the tiny reacting pet overlay and temporary
-  on-screen risk checks. It does not persist generic Accessibility text because
-  sender/message mapping is unreliable without an app-specific parser.
-- `SheSafeNotificationListenerService` currently ignores notification previews.
-  Risk is intentionally evaluated only after the user opens a chat.
-- `MessageStore` for local `messages.txt` and `messages.jsonl` storage.
-- `RiskAnalyzer` for explainable risk scoring.
+## Train
 
-Accessibility output is noisy. For a real product, each target app needs its own
-parser. For the hackathon prototype, this implementation captures visible text,
-deduplicates it, and runs the same risk scoring pipeline.
+Create private train/validation/test splits:
+
+```powershell
+$env:PYTHONPATH='src'
+python scripts/split_dataset.py
+```
+
+Start with XLM-R as the first multilingual baseline:
+
+```powershell
+python -c "import torch; assert torch.cuda.is_available(), 'CUDA is required for training'"
+python -m shesafe_ai.training `
+  --train data/private/splits/train.json `
+  --eval data/private/splits/eval.json `
+  --model-name FacebookAI/xlm-roberta-base `
+  --output-dir models/risk-detector-xlm-r-v0 `
+  --epochs 3 `
+  --batch-size 2 `
+  --truncation-side left
+```
+
+For Serbian and mixed Serbian-English data, good first model candidates are:
+
+- `FacebookAI/xlm-roberta-base` for a robust multilingual baseline
+- `classla/bcms-bertic` for Bosnian/Croatian/Montenegrin/Serbian-focused text
+
+## Evaluate
+
+Evaluate on the held-out test split:
+
+```powershell
+python -m shesafe_ai.evaluate `
+  --model-dir models/risk-detector-xlm-r-v0 `
+  --test data/private/splits/test.json `
+  --predictions-out runs/xlm-r-v0-test-predictions.json
+```
+
+## Predict
+
+After a model is fine-tuned:
+
+```powershell
+python -m shesafe_ai.predict `
+  --model-dir models/risk-detector-xlm-r-v0 `
+  --input data/samples/conversation_events.jsonl `
+  --username marko_92 `
+  --truncation-side left
+```
+
+For the demo baseline:
+
+```powershell
+python -m shesafe_ai.predict `
+  --heuristic `
+  --input data/samples/conversation_events.jsonl `
+  --username marko_92
+```
+
+## Verify
+
+The lightweight checks do not require installing the ML stack:
+
+```powershell
+$env:PYTHONPATH='src'
+python -m unittest discover -s tests
+```
 
 ## Safety Notes
 

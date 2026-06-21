@@ -4,10 +4,23 @@ venv/
 __pycache__/
 *.egg-info/
 .venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv-ml
 
 # Environment variables
 .env
 .env.local
+
+# Private data and model outputs
+data/raw/
+data/private/
+data/processed/
+models/
+runs/
+outputs/
+checkpoints/
 
 # IDE
 .vscode/
