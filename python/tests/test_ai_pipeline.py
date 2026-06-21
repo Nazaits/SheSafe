@@ -1,7 +1,15 @@
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SRC = ROOT / "src"
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+if str(SRC) not in sys.path:
+    sys.path.insert(0, str(SRC))
 
 from shesafe_ai.alerts import build_alert
 from shesafe_ai.categories import RISK_CATEGORIES
@@ -11,16 +19,18 @@ from shesafe_ai.windows import dedupe_events, format_chat_window, latest_window
 from scripts.generate_synthetic_dataset import generate_dataset
 from scripts.split_dataset import split_records
 
+SAMPLES = ROOT / "data" / "samples"
+
 
 class AiPipelineTests(unittest.TestCase):
     def test_training_windows_load_all_categories(self) -> None:
-        windows = load_training_windows("data/samples/training_windows.jsonl")
+        windows = load_training_windows(SAMPLES / "training_windows.jsonl")
 
         self.assertGreaterEqual(len(windows), 1)
         self.assertEqual(set(windows[0].labels), set(RISK_CATEGORIES))
 
     def test_latest_window_formats_me_and_them(self) -> None:
-        events = load_events("data/samples/conversation_events.jsonl")
+        events = load_events(SAMPLES / "conversation_events.jsonl")
         window = latest_window(events, username="marko_92", max_messages=2)
 
         self.assertEqual(len(window), 2)
@@ -112,7 +122,7 @@ class AiPipelineTests(unittest.TestCase):
         self.assertTrue(all(splits[name] for name in ("train", "eval", "test")))
 
     def test_evaluation_metrics_for_perfect_predictions(self) -> None:
-        windows = load_training_windows("data/samples/training_windows.jsonl")
+        windows = load_training_windows(SAMPLES / "training_windows.jsonl")
         predictions = [window.labels for window in windows]
 
         metrics = compute_metrics(windows, predictions, threshold=0.5)

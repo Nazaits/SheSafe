@@ -7,6 +7,7 @@ Recommended local layout:
 ```text
 data/
   samples/       Safe toy examples for tests and demos.
+  local/         Local CLI prototype message logs. Ignored by git.
   raw/           Private exported or collected messages. Ignored by git.
   private/       Any sensitive hand-labeled data. Ignored by git.
   processed/     Generated train/validation splits. Ignored by git.
@@ -77,6 +78,7 @@ Each pack should use the same training-window schema. Merge packs into the
 private training file with:
 
 ```powershell
+cd python
 $env:PYTHONPATH='src'
 python scripts/combine_agent_packs.py
 ```
@@ -88,6 +90,7 @@ By default, the combiner keeps only 24 procedural records. Use this for a fully
 agent-authored private dataset:
 
 ```powershell
+cd python
 $env:PYTHONPATH='src'
 python scripts/combine_agent_packs.py --procedural-count 0
 ```
@@ -97,6 +100,7 @@ python scripts/combine_agent_packs.py --procedural-count 0
 Create train/validation/test splits with:
 
 ```powershell
+cd python
 $env:PYTHONPATH='src'
 python scripts/split_dataset.py
 ```
@@ -109,6 +113,7 @@ to `data/private/splits/`, which is ignored by git.
 Generate the first local synthetic dataset with:
 
 ```powershell
+cd python
 $env:PYTHONPATH='src'
 python scripts/generate_synthetic_dataset.py
 ```

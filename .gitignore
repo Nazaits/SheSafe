@@ -14,13 +14,19 @@ __pycache__/
 .env.local
 
 # Private data and model outputs
-data/raw/
-data/private/
-data/processed/
+/data/
+python/data/local/
+python/data/raw/
+python/data/private/
+python/data/processed/
 models/
 runs/
+python/models/
+python/runs/
 outputs/
 checkpoints/
+python/outputs/
+python/checkpoints/
 
 # IDE
 .vscode/
@@ -39,13 +45,15 @@ build/
 *.o
 *.a
 .gradle/
+android/.gradle/
 local.properties
+android/local.properties
 app/build/
+android/app/build/
+android/build/
 captures/
+android/captures/
 
 # Logs
 *.log
 npm-debug.log*
-
-# Local prototype message storage
-data/

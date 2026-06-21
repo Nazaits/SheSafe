@@ -2,6 +2,12 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
+import sys
+
+ROOT = Path(__file__).resolve().parent
+SRC = ROOT / "src"
+if str(SRC) not in sys.path:
+    sys.path.insert(0, str(SRC))
 
 from shesafe.analyzer import RiskAnalyzer
 from shesafe.companion import CatCompanion
@@ -19,7 +25,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--file", help="Text file with one message per line to ingest.")
     parser.add_argument(
         "--data-dir",
-        default="data",
+        default=str(ROOT / "data" / "local"),
         help="Directory used for local prototype storage.",
     )
     parser.add_argument(
