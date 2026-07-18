@@ -34,6 +34,44 @@ public final class MessageClassifier {
         return sentenceLike || riskyKeyword;
     }
 
+    /**
+     * Non-message clutter that rides along inside an open chat: Instagram date/time dividers
+     * ("YESTERDAY 11:44 AM") and reply/status markers ("Replied to you"). Used by the archive so
+     * these never land in a contact's file as if they were real messages.
+     *
+     * <p>Date patterns are fully anchored so a genuine message that merely mentions a day or time
+     * (e.g. "meet me July 4" or "call me at 9:00") is NOT filtered out.
+     */
+    public static boolean isConversationNoise(String text) {
+        if (text == null) {
+            return true;
+        }
+        String c = text.replace("‎", "").trim().toLowerCase(Locale.US);
+        if (c.isEmpty()) {
+            return true;
+        }
+
+        // Reply / reaction / status markers
+        if (c.equals("replied to you")
+                || c.startsWith("you replied")
+                || c.startsWith("replied to ")
+                || c.contains("to your message")
+                || c.contains("to your story")
+                || c.contains("reacted ")) {
+            return true;
+        }
+
+        // Standalone date / time dividers (anchored full-string match only)
+        String day = "(yesterday|today|monday|tuesday|wednesday|thursday|friday|saturday|sunday"
+                + "|mon|tue|wed|thu|fri|sat|sun)";
+        String month = "(january|february|march|april|may|june|july|august|september|october"
+                + "|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)";
+        String time = "\\d{1,2}:\\d{2}\\s?(am|pm)?";
+        return c.matches(day + "(\\s+" + time + ")?")
+                || c.matches(month + "\\s+\\d{1,2},?(\\s+" + time + ")?")
+                || c.matches(time);
+    }
+
     public static boolean isUiChrome(String lower) {
         String cleaned = lower.replace("\u200e", "").trim();
         return cleaned.equals("send")
@@ -50,6 +88,7 @@ public final class MessageClassifier {
                 || cleaned.equals("profile picture")
                 || cleaned.equals("add note")
                 || cleaned.equals("new message")
+                || cleaned.equals("view profile")
                 || cleaned.equals("audio call")
                 || cleaned.equals("video call")
                 || cleaned.equals("blend add")
