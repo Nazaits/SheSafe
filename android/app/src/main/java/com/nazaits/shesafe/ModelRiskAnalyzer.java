@@ -36,7 +36,7 @@ public class ModelRiskAnalyzer extends RiskAnalyzer {
 
     public ModelRiskAnalyzer(Context context) {
         try {
-            model = new RiskModel(context);
+            model = RiskModel.shared(context);
             Log.i(TAG, "neural analyzer active");
         } catch (Throwable error) {
             model = null;
@@ -49,8 +49,20 @@ public class ModelRiskAnalyzer extends RiskAnalyzer {
         if (model == null || messages.isEmpty()) {
             return super.assess(messages);
         }
+        RiskAssessment neural = assessWindowText(WindowRenderer.render(messages));
+        return neural != null ? neural : super.assess(messages);
+    }
+
+    /**
+     * Scores an already-rendered window (WindowRenderer format). Returns null
+     * when the model is unavailable or inference fails — callers with access
+     * to raw messages should then fall back to the regex rules.
+     */
+    public RiskAssessment assessWindowText(String window) {
+        if (model == null || window == null || window.trim().isEmpty()) {
+            return null;
+        }
         try {
-            String window = WindowRenderer.render(messages);
             float[] probabilities = model.score(window);
 
             float top = 0f;
@@ -68,8 +80,8 @@ public class ModelRiskAnalyzer extends RiskAnalyzer {
             Log.i(TAG, "window scored: level=" + level + " top=" + top);
             return new RiskAssessment(score, level, reasons, actionFor(level));
         } catch (Exception error) {
-            Log.w(TAG, "inference failed, falling back to regex rules", error);
-            return super.assess(messages);
+            Log.w(TAG, "inference failed", error);
+            return null;
         }
     }
 

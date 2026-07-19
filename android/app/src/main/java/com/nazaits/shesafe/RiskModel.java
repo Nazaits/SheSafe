@@ -37,10 +37,27 @@ public final class RiskModel implements AutoCloseable {
     private static final int SEQ_LEN = 256;
     private static final long EOS_HF_ID = 2L;  // XLM-R </s>
 
+    private static volatile RiskModel sharedInstance;
+
     private final OrtEnvironment environment;
     private final OrtSession tokenizerSession;
     private final OrtSession modelSession;
     private final int[] remap;
+
+    /**
+     * Process-wide instance: the model weighs ~40 MB and several components
+     * (accessibility service scorer, dashboard) need it. Never closed.
+     */
+    public static RiskModel shared(Context context) throws Exception {
+        if (sharedInstance == null) {
+            synchronized (RiskModel.class) {
+                if (sharedInstance == null) {
+                    sharedInstance = new RiskModel(context);
+                }
+            }
+        }
+        return sharedInstance;
+    }
 
     public RiskModel(Context context) throws Exception {
         long start = System.nanoTime();

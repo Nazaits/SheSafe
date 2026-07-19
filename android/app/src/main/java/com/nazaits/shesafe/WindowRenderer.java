@@ -18,6 +18,23 @@ public final class WindowRenderer {
     private WindowRenderer() {
     }
 
+    /**
+     * Renders an archive window (senders already normalized to me/them by the
+     * capture pipeline). No gap markers: the archive orders by position and
+     * exposes no per-message timestamps.
+     */
+    public static String renderArchive(List<ContactArchive.Line> lines) {
+        StringBuilder builder = new StringBuilder();
+        for (ContactArchive.Line line : lines) {
+            if (builder.length() > 0) {
+                builder.append('\n');
+            }
+            builder.append("me".equals(line.sender) ? "me" : "them")
+                    .append(": ").append(line.message);
+        }
+        return builder.toString();
+    }
+
     public static String render(List<MessageEvent> messages) {
         int start = Math.max(0, messages.size() - WINDOW_MESSAGES);
         StringBuilder builder = new StringBuilder();
