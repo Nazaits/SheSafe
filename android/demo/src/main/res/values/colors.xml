@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="rose_800">#8F2346</color>
+    <color name="rose_600">#C7355B</color>
+    <color name="ink">#24161B</color>
+    <color name="muted">#6D5A61</color>
+    <color name="surface">#FFF3F6</color>
+    <color name="background">#FFF9FB</color>
+</resources>

@@ -16,3 +16,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "SheSafe"
 include ":app"
+include ":demo"

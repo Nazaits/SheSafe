@@ -38,7 +38,7 @@ public class MainActivity extends Activity {
         setContentView(R.layout.activity_main);
 
         store = new MessageStore(this);
-        analyzer = new RiskAnalyzer();
+        analyzer = new ModelRiskAnalyzer(this);
         companion = new CatCompanion();
 
         catText = findViewById(R.id.catText);

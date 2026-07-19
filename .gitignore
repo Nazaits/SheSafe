@@ -57,3 +57,9 @@ android/captures/
 # Logs
 *.log
 npm-debug.log*
+
+# On-device model test assets (generated, 56MB)
+android/app/src/androidTest/assets/*.onnx
+python/data/external/
+android/app/src/main/assets/*.onnx
+android/app/src/main/assets/vocab_remap.json

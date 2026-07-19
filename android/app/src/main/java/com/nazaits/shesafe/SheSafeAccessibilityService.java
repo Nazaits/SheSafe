@@ -25,7 +25,7 @@ public class SheSafeAccessibilityService extends AccessibilityService {
         super.onServiceConnected();
         overlay = new PetOverlayController(this);
         store = new MessageStore(this);
-        analyzer = new RiskAnalyzer();
+        analyzer = new ModelRiskAnalyzer(this);
         conversationDetector = new ConversationDetector();
     }
 

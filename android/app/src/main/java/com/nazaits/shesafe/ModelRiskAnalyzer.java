@@ -1,0 +1,101 @@
+package com.nazaits.shesafe;
+
+import android.content.Context;
+import android.util.Log;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Neural risk analyzer: renders the recent window, scores it with the on-device
+ * model, and maps the 7 category probabilities onto the existing RiskAssessment
+ * contract. If the model fails to load or infer, it degrades to the regex rules
+ * in RiskAnalyzer (super) so the app never loses its safety net.
+ *
+ * v1 thresholds are UNCALIBRATED placeholders — proper per-category calibration
+ * happens after the data scale-up (docs/mvp-ai-decisions.md section 7).
+ */
+public class ModelRiskAnalyzer extends RiskAnalyzer {
+
+    private static final String TAG = "SheSafeModelAnalyzer";
+    private static final float REASON_THRESHOLD = 0.35f;
+    private static final float MEDIUM_THRESHOLD = 0.60f;
+    private static final float HIGH_THRESHOLD = 0.85f;
+
+    private static final String[] CATEGORY_COPY = {
+            "Intense affection pressure pattern (love bombing)",
+            "Secrecy pressure pattern",
+            "Isolation pressure pattern",
+            "Pushing after a stated no (boundary pressure)",
+            "Sexual pressure pattern",
+            "Threatening or blackmailing pattern",
+            "Monitoring or controlling pattern",
+    };
+
+    private RiskModel model;
+
+    public ModelRiskAnalyzer(Context context) {
+        try {
+            model = new RiskModel(context);
+            Log.i(TAG, "neural analyzer active");
+        } catch (Throwable error) {
+            model = null;
+            Log.w(TAG, "model unavailable, falling back to regex rules", error);
+        }
+    }
+
+    @Override
+    public RiskAssessment assess(List<MessageEvent> messages) {
+        if (model == null || messages.isEmpty()) {
+            return super.assess(messages);
+        }
+        try {
+            String window = WindowRenderer.render(messages);
+            float[] probabilities = model.score(window);
+
+            float top = 0f;
+            List<String> reasons = new ArrayList<>();
+            for (int i = 0; i < probabilities.length; i++) {
+                top = Math.max(top, probabilities[i]);
+                if (probabilities[i] >= REASON_THRESHOLD) {
+                    reasons.add(CATEGORY_COPY[i] + " — model confidence "
+                            + Math.round(probabilities[i] * 100) + "%");
+                }
+            }
+
+            int score = Math.round(top * 100);
+            String level = levelFor(top);
+            Log.i(TAG, "window scored: level=" + level + " top=" + top);
+            return new RiskAssessment(score, level, reasons, actionFor(level));
+        } catch (Exception error) {
+            Log.w(TAG, "inference failed, falling back to regex rules", error);
+            return super.assess(messages);
+        }
+    }
+
+    private String levelFor(float top) {
+        if (top >= HIGH_THRESHOLD) {
+            return "high";
+        }
+        if (top >= MEDIUM_THRESHOLD) {
+            return "medium";
+        }
+        if (top >= REASON_THRESHOLD) {
+            return "low";
+        }
+        return "calm";
+    }
+
+    private String actionFor(String level) {
+        if ("high".equals(level)) {
+            return "Pause the conversation, save evidence, and contact someone trusted.";
+        }
+        if ("medium".equals(level)) {
+            return "Slow down and consider asking a trusted person for a second read.";
+        }
+        if ("low".equals(level)) {
+            return "Notice the pattern and keep your boundaries clear.";
+        }
+        return "No concerning pattern detected in the recent buffer.";
+    }
+}

@@ -1,0 +1,19 @@
+{
+  "categories": [
+    "love_bombing",
+    "secrecy",
+    "isolation",
+    "boundary_pressure",
+    "sexual_pressure",
+    "threat_blackmail",
+    "monitoring_control"
+  ],
+  "seq_len": 256,
+  "window_messages": 40,
+  "stride": 10,
+  "line_format": "<sender>: <text>",
+  "gap_markers": {
+    ">=24h": "[pauza {days} dana]",
+    ">=4h": "[pauza {hours}h]"
+  }
+}

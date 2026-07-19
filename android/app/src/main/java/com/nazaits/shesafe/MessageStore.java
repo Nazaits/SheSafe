@@ -47,7 +47,6 @@ public class MessageStore {
                     + event.sender + ": " + event.text;
             appendLine(textFile, readableLine);
             appendLine(jsonlFile, event.toJson().toString());
-            PublicLogExporter.append(context, readableLine);
             prefs.edit().putBoolean(SEEN_PREFIX + fingerprint, true).apply();
             return true;
         } catch (IOException | JSONException error) {
@@ -104,7 +103,6 @@ public class MessageStore {
         if (jsonlFile.exists()) {
             jsonlFile.delete();
         }
-        PublicLogExporter.clear(context);
         prefs.edit().clear().apply();
     }
 

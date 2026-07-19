@@ -12,5 +12,30 @@ android {
         targetSdk 35
         versionCode 1
         versionName "0.1"
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }
+
+    buildTypes {
+        debug {
+            // A ghost com.nazaits.shesafe registration (old signature) lives in the
+            // phone's work profile and blocks adb installs of the base id. Suffixed
+            // debug id sidesteps it; release builds keep the real applicationId.
+            applicationIdSuffix ".dev"
+        }
+    }
+
+    androidResources {
+        noCompress "onnx"
+    }
+}
+
+dependencies {
+    // Production on-device inference (Phase 5): ONNX Runtime + the extensions
+    // library that provides the SentencepieceTokenizer custom op used by
+    // assets/tokenizer_graph.onnx.
+    implementation "com.microsoft.onnxruntime:onnxruntime-android:1.27.0"
+    implementation "com.microsoft.onnxruntime:onnxruntime-extensions-android:0.13.0"
+
+    androidTestImplementation "androidx.test.ext:junit:1.2.1"
+    androidTestImplementation "androidx.test:runner:1.6.2"
 }
