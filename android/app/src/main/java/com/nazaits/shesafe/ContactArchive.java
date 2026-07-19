@@ -78,22 +78,27 @@ public class ContactArchive {
         int size = scrape.size();
         while (i < size) {
             String id = idOf(contact, scrape.get(i));
-            if (conv.ids.contains(id)) {
+            if (conv.ids.contains(id)
+                    || conv.textKeys.contains(textKey(contact, scrape.get(i).message))) {
                 i++;
                 continue;
             }
             // A run of consecutive not-yet-stored messages, in chronological order.
             List<Entry> run = new ArrayList<>();
             HashSet<String> runIds = new HashSet<>();
+            HashSet<String> runTextKeys = new HashSet<>();
             int runStart = i;
             while (i < size) {
                 Line line = scrape.get(i);
                 String rid = idOf(contact, line);
-                if (conv.ids.contains(rid) || runIds.contains(rid)) {
+                String rtk = textKey(contact, line.message);
+                if (conv.ids.contains(rid) || runIds.contains(rid)
+                        || conv.textKeys.contains(rtk) || runTextKeys.contains(rtk)) {
                     break;
                 }
                 run.add(new Entry(direction(line.sender), line.message.trim(), Instant.now().toString(), rid));
                 runIds.add(rid);
+                runTextKeys.add(rtk);
                 i++;
             }
             if (run.isEmpty()) {
@@ -118,6 +123,7 @@ public class ContactArchive {
             conv.entries.addAll(pos, run);
             for (Entry entry : run) {
                 conv.ids.add(entry.messageId);
+                conv.textKeys.add(textKey(contact, entry.message));
             }
             changed = true;
         }
@@ -233,7 +239,11 @@ public class ContactArchive {
                     if (messageId.isEmpty()) {
                         messageId = fingerprint(contact, sender, message);
                     }
-                    if (conv.ids.add(messageId)) {
+                    // Text-level check also drops historical flip-duplicates on
+                    // load, so already-poisoned archives self-heal in memory
+                    // (and on disk at the next rewrite).
+                    if (conv.ids.add(messageId)
+                            && conv.textKeys.add(textKey(contact, message))) {
                         conv.entries.add(new Entry(sender, message, timestamp, messageId));
                     }
                 } catch (JSONException ignored) {
@@ -289,6 +299,12 @@ public class ContactArchive {
         return fingerprint(contact, direction(line.sender), line.message.trim());
     }
 
+    /** Sender-independent identity — see Conversation.textKeys for why. */
+    private static String textKey(String username, String message) {
+        String normalized = message.toLowerCase(Locale.US).replaceAll("\\s+", " ").trim();
+        return sha256(username + "|" + normalized);
+    }
+
     private static String direction(String sender) {
         return "me".equals(sender) ? "me" : "them";
     }
@@ -331,6 +347,12 @@ public class ContactArchive {
     private static final class Conversation {
         final List<Entry> entries = new ArrayList<>();
         final HashSet<String> ids = new HashSet<>();
+        // Direction-blind identity: sender comes from live bubble alignment,
+        // which flips mid-scroll-animation, so the same message can arrive as
+        // both "me" and "them". Text-level keys stop that double-store; the
+        // accepted trade is that an identical text from the other side
+        // collapses too (same-side repeats already collapse by design).
+        final HashSet<String> textKeys = new HashSet<>();
     }
 
     /** A single visible message handed in from the accessibility scrape (already direction-tagged). */
