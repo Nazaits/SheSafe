@@ -72,7 +72,7 @@ public final class RiskModel implements AutoCloseable {
         OrtSession.SessionOptions modelOptions = new OrtSession.SessionOptions();
         modelOptions.setIntraOpNumThreads(2);
         modelSession = environment.createSession(
-                readAsset(app, "risk_v1_int8.onnx"), modelOptions);
+                readAsset(app, "risk_model.onnx"), modelOptions);
 
         JSONArray table = new JSONArray(new String(
                 readAsset(app, "vocab_remap.json"), StandardCharsets.UTF_8));

@@ -71,6 +71,17 @@ public final class ArchiveRiskScorer implements AutoCloseable {
         Log.i(TAG, "listening for archive updates");
     }
 
+    /**
+     * Score a contact's current window on demand — even with no new messages —
+     * so entering an already-archived risky chat still refreshes the overlay.
+     * Debounced like the broadcast path, so rapid chat-switching is cheap.
+     */
+    public void requestScore(String contact) {
+        if (contact != null && !contact.trim().isEmpty()) {
+            scheduleScore(contact.trim());
+        }
+    }
+
     private synchronized void scheduleScore(String contact) {
         Runnable existing = pending.remove(contact);
         if (existing != null) {

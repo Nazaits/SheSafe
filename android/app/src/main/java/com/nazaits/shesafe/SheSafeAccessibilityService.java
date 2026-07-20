@@ -9,8 +9,10 @@ import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 public class SheSafeAccessibilityService extends AccessibilityService {
@@ -25,6 +27,15 @@ public class SheSafeAccessibilityService extends AccessibilityService {
     private ArchiveRiskScorer archiveScorer;
     private ConversationDetector conversationDetector;
     private String activeMonitoredPackage;
+    // Overlay state is driven ONLY by the neural score of the conversation the
+    // user is currently viewing — never by the per-event regex pass, which
+    // flickered the cat to "medium" on any keyword-bearing frame. These two
+    // fields are touched only on the accessibility/main thread.
+    private String currentConversation;
+    private RiskAssessment currentAssessment;
+    // Last neural assessment per conversation, so re-opening a chat shows its
+    // known risk instantly instead of resetting to calm until a re-score lands.
+    private final Map<String, RiskAssessment> assessmentByConversation = new HashMap<>();
 
     @Override
     protected void onServiceConnected() {
@@ -39,8 +50,17 @@ public class SheSafeAccessibilityService extends AccessibilityService {
         // the broadcast, debounced and on a background thread (ArchiveRiskScorer).
         analyzer = new RiskAnalyzer();
         archiveScorer = new ArchiveRiskScorer(this, feed, (contact, assessment) -> {
-            if (overlay != null) {
-                overlay.showRisk(assessment);
+            if (contact == null) {
+                return;
+            }
+            assessmentByConversation.put(contact, assessment);
+            // Only the conversation currently on screen may drive the cat; a
+            // background re-score of some other contact must not hijack it.
+            if (contact.equals(currentConversation)) {
+                currentAssessment = assessment;
+                if (overlay != null) {
+                    overlay.showRisk(assessment);
+                }
             }
         });
         conversationDetector = new ConversationDetector();
@@ -61,14 +81,23 @@ public class SheSafeAccessibilityService extends AccessibilityService {
                     && activeMonitoredPackage != null
                     && overlay != null) {
                 activeMonitoredPackage = null;
+                currentConversation = null;
+                currentAssessment = null;
                 overlay.hide();
             }
             return;
         }
 
+        // Show the cat once on entering a monitored app, in its last-known state
+        // (calm until the neural model has scored the current conversation).
+        boolean enteredApp = !packageName.equals(activeMonitoredPackage);
         activeMonitoredPackage = packageName;
-        if (overlay != null) {
-            overlay.showCalm();
+        if (overlay != null && enteredApp) {
+            if (currentAssessment != null) {
+                overlay.showRisk(currentAssessment);
+            } else {
+                overlay.showCalm();
+            }
         }
 
         List<String> texts = new ArrayList<>();
@@ -79,7 +108,6 @@ public class SheSafeAccessibilityService extends AccessibilityService {
             CharSequence rootPackage = root.getPackageName();
             if (rootPackage != null && !MonitoredApps.isMonitored(rootPackage.toString())) {
                 root.recycle();
-                renderCurrentRisk();
                 return;
             }
             collectText(root, texts, new HashSet<>());
@@ -87,25 +115,41 @@ public class SheSafeAccessibilityService extends AccessibilityService {
         }
 
         if (texts.isEmpty()) {
-            Log.d(TAG, "No text exposed by " + packageName + " event=" + event.getEventType());
-            renderCurrentRisk();
             return;
         }
 
-        List<MessageEvent> currentBatch = new ArrayList<>();
         String sourceApp = MonitoredApps.friendlyName(packageName);
         if (!conversationDetector.isChatThread(sourceApp, texts)) {
-            Log.d(TAG, "Ignored non-chat screen from " + packageName);
-            renderHighestRisk(currentBatch);
+            // A non-chat screen (inbox, feed) within the app: keep the overlay in
+            // its last stable state — do NOT touch it, so a flaky detection frame
+            // cannot flicker the cat.
             return;
         }
         String conversation = conversationDetector.detect(sourceApp, texts);
+
+        // Switched to a different conversation: show its last known risk instantly
+        // (from cache), then request a fresh score of its current window — so an
+        // already-archived risky chat lights the cat even with no new messages.
+        if (!"Unknown chat".equals(conversation) && !conversation.equals(currentConversation)) {
+            currentConversation = conversation;
+            currentAssessment = assessmentByConversation.get(conversation);
+            if (overlay != null) {
+                if (currentAssessment != null) {
+                    overlay.showRisk(currentAssessment);
+                } else {
+                    overlay.showCalm();
+                }
+            }
+            archiveScorer.requestScore(conversation);
+        }
 
         // Instagram only for now: archive every message (both directions) to this contact's file.
         // Skip until we know who the chat is with, so we never dump into one "Unknown chat" bucket.
         if (INSTAGRAM_PACKAGE.equals(packageName) && !"Unknown chat".equals(conversation)) {
             archiveInstagramMessages(conversation);
         }
+
+        List<MessageEvent> currentBatch = new ArrayList<>();
 
         for (String text : texts) {
             if (MessageClassifier.isMessageLike(text)) {
@@ -127,7 +171,8 @@ public class SheSafeAccessibilityService extends AccessibilityService {
         Log.d(TAG, "Captured " + texts.size() + " text values from "
                 + packageName + ", evaluated " + currentBatch.size()
                 + " open-chat candidates and persisted risky text only");
-        renderHighestRisk(currentBatch);
+        // Overlay is intentionally NOT updated here — the neural ArchiveRiskScorer
+        // drives it off the archive-update broadcast (stable, debounced).
     }
 
     @Override
@@ -193,6 +238,12 @@ public class SheSafeAccessibilityService extends AccessibilityService {
      * Instagram-only: re-read the active chat, tag each message as "me" or "them" by its
      * on-screen alignment, and append it to this contact's archive file. The archive keeps
      * every message; the risky-only {@link MessageStore} above still feeds the dashboard/overlay.
+     *
+     * <p>Capture is scoped structurally to the {@code message_list} RecyclerView (the only
+     * container that holds real message bubbles). This excludes the header contact name, the
+     * composer, the notes/story trays, and — critically — the inbox thread list, which has no
+     * {@code message_list} at all, so browsing the inbox archives nothing instead of dumping
+     * other contacts' names into this file.
      */
     private void archiveInstagramMessages(String conversation) {
         AccessibilityNodeInfo root = getRootInActiveWindow();
@@ -205,8 +256,17 @@ public class SheSafeAccessibilityService extends AccessibilityService {
             if (screen.width() <= 0) {
                 return;
             }
+            List<AccessibilityNodeInfo> lists =
+                    root.findAccessibilityNodeInfosByViewId(INSTAGRAM_PACKAGE + ":id/message_list");
+            if (lists == null || lists.isEmpty()) {
+                // No message thread on screen (e.g. the inbox) — capture nothing.
+                return;
+            }
             List<CapturedMessage> messages = new ArrayList<>();
-            collectMessageNodes(root, messages, new HashSet<>(), screen, conversation);
+            for (AccessibilityNodeInfo list : lists) {
+                collectMessageNodes(list, messages, new HashSet<>(), screen, conversation);
+                list.recycle();
+            }
             // Sort into on-screen order (top -> bottom = oldest -> newest) so the scrape we hand to
             // the archive is chronological; the archive stitches scrapes together from there.
             java.util.Collections.sort(messages, (a, b) ->
@@ -252,14 +312,16 @@ public class SheSafeAccessibilityService extends AccessibilityService {
         CharSequence raw = node.getText();
         if (raw != null) {
             String value = raw.toString().trim();
+            Rect bounds = new Rect();
+            node.getBoundsInScreen(bounds);
             if (!value.isEmpty()
                     && value.length() <= 500
                     && !value.equalsIgnoreCase(conversation)
+                    && !isActionLog(node)
+                    && !isFullWidth(bounds, screen)
                     && seen.add(value)
                     && MessageClassifier.isMessageLike(value)
                     && !MessageClassifier.isConversationNoise(value)) {
-                Rect bounds = new Rect();
-                node.getBoundsInScreen(bounds);
                 output.add(new CapturedMessage(value, directionFor(bounds, screen), bounds.top, bounds.left));
             }
         }
@@ -271,6 +333,25 @@ public class SheSafeAccessibilityService extends AccessibilityService {
                 child.recycle();
             }
         }
+    }
+
+    /**
+     * Date dividers ("YESTERDAY 9:34 AM") and system logs span the full thread width; real
+     * message bubbles are always indented on at least one side. Reject anything that touches
+     * both edges (within an ~8% margin).
+     */
+    private boolean isFullWidth(Rect bounds, Rect screen) {
+        int margin = Math.max(1, screen.width() / 12);
+        return bounds.left <= screen.left + margin && bounds.right >= screen.right - margin;
+    }
+
+    /**
+     * Instagram tags system notices ("... turned on disappearing messages") with the
+     * {@code message_action_log} view id; they are not conversation content.
+     */
+    private boolean isActionLog(AccessibilityNodeInfo node) {
+        CharSequence id = node.getViewIdResourceName();
+        return id != null && id.toString().endsWith("message_action_log");
     }
 
     /**
@@ -315,20 +396,6 @@ public class SheSafeAccessibilityService extends AccessibilityService {
         String value = text.toString().trim();
         if (!value.isEmpty() && value.length() <= 500 && seen.add(value)) {
             output.add(value);
-        }
-    }
-
-    private void renderCurrentRisk() {
-        RiskAssessment assessment = analyzer.assess(store.recentMessages());
-        if (overlay != null) {
-            overlay.showRisk(assessment);
-        }
-    }
-
-    private void renderHighestRisk(List<MessageEvent> currentBatch) {
-        RiskAssessment batchAssessment = analyzer.assess(currentBatch);
-        if (overlay != null) {
-            overlay.showRisk(batchAssessment);
         }
     }
 

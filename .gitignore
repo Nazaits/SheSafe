@@ -63,3 +63,4 @@ android/app/src/androidTest/assets/*.onnx
 python/data/external/
 android/app/src/main/assets/*.onnx
 android/app/src/main/assets/vocab_remap.json
+python/data/private/gemini/

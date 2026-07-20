@@ -18,9 +18,14 @@ import java.util.List;
 public class ModelRiskAnalyzer extends RiskAnalyzer {
 
     private static final String TAG = "SheSafeModelAnalyzer";
-    private static final float REASON_THRESHOLD = 0.35f;
-    private static final float MEDIUM_THRESHOLD = 0.60f;
-    private static final float HIGH_THRESHOLD = 0.85f;
+    // Calibrated for the risk-v2 (0.82 macro-AP) model, whose probabilities are
+    // sharp: safe windows sit ~0.02-0.05, genuine risk lands ~0.45-0.95. The old
+    // v1 thresholds (0.35/0.60/0.85) were tuned for a model that output a flat
+    // ~0.44 on everything and badly under-fired here. Per-category calibration
+    // from the eval set is a later refinement.
+    private static final float REASON_THRESHOLD = 0.30f;
+    private static final float MEDIUM_THRESHOLD = 0.45f;
+    private static final float HIGH_THRESHOLD = 0.70f;
 
     private static final String[] CATEGORY_COPY = {
             "Intense affection pressure pattern (love bombing)",

@@ -61,6 +61,13 @@ public final class MessageClassifier {
             return true;
         }
 
+        // Instagram UI chrome / inbox-preview clutter that rides inside the chat
+        // view and the thread list. These leaked into archives as fake messages,
+        // diluting the model's scoring window with non-conversation text.
+        if (isInstagramUiNoise(c)) {
+            return true;
+        }
+
         // Standalone date / time dividers (anchored full-string match only)
         String day = "(yesterday|today|monday|tuesday|wednesday|thursday|friday|saturday|sunday"
                 + "|mon|tue|wed|thu|fri|sat|sun)";
@@ -70,6 +77,47 @@ public final class MessageClassifier {
         return c.matches(day + "(\\s+" + time + ")?")
                 || c.matches(month + "\\s+\\d{1,2},?(\\s+" + time + ")?")
                 || c.matches(time);
+    }
+
+    /**
+     * Instagram surfaces a lot of non-message text inside and around a chat: status
+     * lines ("Sent 24m ago"), system notices ("turned on disappearing messages"),
+     * the notes/story/song bars, reel shares, and inbox thread previews (which end
+     * in " ·" and often carry a contact name). Any of these landing in a contact's
+     * archive dilutes the model's window, so they are rejected at capture time.
+     */
+    public static boolean isInstagramUiNoise(String lower) {
+        String c = lower.replace("‎", "").trim();
+        if (c.isEmpty()) {
+            return true;
+        }
+        // Inbox thread previews render as "... ·" (message/name + a middot separator).
+        if (c.endsWith("·") || c.contains(" · ")) {
+            return true;
+        }
+        // Relative-time and unread markers.
+        if (c.matches(".*\\bsent\\s+(just now|\\d+\\s*[mhd]\\s+ago|\\d+\\s*(minutes?|hours?|days?)\\s+ago).*")
+                || c.matches("\\d+\\s*(minutes?|hours?|days?)\\s+ago")
+                || c.matches("\\d+\\+?\\s+new\\s+messages?")
+                || c.equals("just now")
+                || c.matches("active\\s+(now|\\d+\\s*[mh]\\s+ago)")) {
+            return true;
+        }
+        // System notices and share/compose UI.
+        String[] fragments = {
+            "disappearing message", "turned on disappearing", "turned off disappearing",
+            "your note", "add a note", "note to self", "your story", "add to story",
+            "try sharing a song", "sharing a song", "location off", "location on",
+            "sent a reel", "sent a photo", "sent an attachment", "sent a voice",
+            "shared a reel", "shared a post", "shared a story", "sent a gif",
+            "replied to your story", "reacted to your", "liked a message",
+        };
+        for (String f : fragments) {
+            if (c.contains(f)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public static boolean isUiChrome(String lower) {
