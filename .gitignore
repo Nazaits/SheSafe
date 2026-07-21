@@ -61,6 +61,7 @@ npm-debug.log*
 # On-device model test assets (generated, 56MB)
 android/app/src/androidTest/assets/*.onnx
 python/data/external/
-android/app/src/main/assets/*.onnx
-android/app/src/main/assets/vocab_remap.json
+# NOTE: the app's model assets (risk_model.onnx, tokenizer_graph.onnx,
+# vocab_remap.json) ARE committed on purpose — the repo is how the team
+# receives the trained model; only the model team can regenerate them.
 python/data/private/gemini/
