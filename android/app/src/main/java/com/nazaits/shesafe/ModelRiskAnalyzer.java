@@ -23,9 +23,12 @@ public class ModelRiskAnalyzer extends RiskAnalyzer {
     // v1 thresholds (0.35/0.60/0.85) were tuned for a model that output a flat
     // ~0.44 on everything and badly under-fired here. Per-category calibration
     // from the eval set is a later refinement.
-    private static final float REASON_THRESHOLD = 0.30f;
-    private static final float MEDIUM_THRESHOLD = 0.45f;
-    private static final float HIGH_THRESHOLD = 0.70f;
+    // Tuned more sensitive (2026-07): a child-safety companion should err toward warning.
+    // The shipped model under-fires on the sexual-pressure / threat categories, so borderline
+    // grooming was landing a level too low. Lowered so Sena escalates on lower model confidence.
+    private static final float REASON_THRESHOLD = 0.20f;
+    private static final float MEDIUM_THRESHOLD = 0.35f;
+    private static final float HIGH_THRESHOLD = 0.55f;
 
     private static final String[] CATEGORY_COPY = {
             "Intense affection pressure pattern (love bombing)",

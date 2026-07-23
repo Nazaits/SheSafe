@@ -1,9 +1,11 @@
 package com.nazaits.shesafe;
 
 import android.app.Activity;
+import android.content.ComponentName;
 import android.content.Intent;
 import android.os.Bundle;
 import android.provider.Settings;
+import android.text.TextUtils;
 import android.widget.Button;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -27,6 +29,7 @@ public class MainActivity extends Activity {
     private TextView signalsText;
     private TextView riskDashboardText;
     private TextView historyText;
+    private Button accessibilityButton;
 
     private MessageStore store;
     private RiskAnalyzer analyzer;
@@ -49,7 +52,7 @@ public class MainActivity extends Activity {
 
         Button refreshButton = findViewById(R.id.refreshButton);
         Button clearButton = findViewById(R.id.clearButton);
-        Button accessibilityButton = findViewById(R.id.accessibilityButton);
+        accessibilityButton = findViewById(R.id.accessibilityButton);
         Button notificationButton = findViewById(R.id.notificationButton);
 
         refreshButton.setOnClickListener(view -> renderAssessment());
@@ -78,17 +81,46 @@ public class MainActivity extends Activity {
         startActivity(new Intent(action));
     }
 
+    /** True when SheSafe's accessibility service is currently enabled by the user. */
+    private boolean isMonitoringOn() {
+        String flat = new ComponentName(this, SheSafeAccessibilityService.class).flattenToString();
+        String enabled = Settings.Secure.getString(
+                getContentResolver(), Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+        if (TextUtils.isEmpty(enabled)) {
+            return false;
+        }
+        for (String component : enabled.split(":")) {
+            if (flat.equalsIgnoreCase(component)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private void renderAssessment() {
+        // If Sena's service was switched off (e.g. Android/MIUI disables it when the app is
+        // force-killed), the cat can't run and we can't turn it back on from code — so make it
+        // unmistakable and one tap to re-enable.
+        boolean monitoringOn = isMonitoringOn();
+        accessibilityButton.setText(monitoringOn
+                ? "Accessibility settings"
+                : "!  TURN SENA BACK ON");
+
         List<MessageEvent> dashboardMessages = store.allMessages();
         List<MessageEvent> cleanMessages = cleanMessages(dashboardMessages);
         RiskAssessment assessment = strongestAssessment(cleanMessages);
-        riskText.setText(String.format(
-                Locale.US,
-                "Risk: %s (%d/100)",
-                assessment.level.toUpperCase(Locale.US),
-                assessment.score
-        ));
-        catText.setText(companion.respond(assessment));
+        riskText.setText(monitoringOn
+                ? String.format(Locale.US, "Risk: %s (%d/100)",
+                    assessment.level.toUpperCase(Locale.US), assessment.score)
+                : "Monitoring: OFF");
+        if (monitoringOn) {
+            catText.setText(companion.respond(assessment));
+        } else {
+            catText.setText("Sena is asleep - monitoring is OFF.\n"
+                    + "Tap \"TURN SENA BACK ON\" below, then enable "
+                    + "\"SheSafe visible chat reader\". (Turning the app off switches her "
+                    + "off, and Android only lets you switch her back on yourself.)");
+        }
         signalsText.setText(signalText(assessment));
         riskDashboardText.setText(riskDashboardText(cleanMessages));
         historyText.setText(historyText(cleanMessages, dashboardMessages.size()));
