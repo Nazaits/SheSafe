@@ -67,8 +67,18 @@ public class ModelRiskAnalyzer extends RiskAnalyzer {
      * to raw messages should then fall back to the regex rules.
      */
     public RiskAssessment assessWindowText(String window) {
-        if (model == null || window == null || window.trim().isEmpty()) {
+        if (window == null || window.trim().isEmpty()) {
             return null;
+        }
+        // Serbian grooming keyword safety-net — evaluated regardless of the model.
+        KeywordSignals.Result kw = KeywordSignals.assess(window);
+
+        if (model == null) {
+            // Model unavailable: fall back to the keyword net alone so blatant phrases still fire.
+            if (kw == null) {
+                return null;
+            }
+            return keywordAssessment(kw, "model offline");
         }
         try {
             float[] probabilities = model.score(window);
@@ -85,12 +95,44 @@ public class ModelRiskAnalyzer extends RiskAnalyzer {
 
             int score = Math.round(top * 100);
             String level = levelFor(top);
-            Log.i(TAG, "window scored: level=" + level + " top=" + top);
+
+            // Floor the level when clear Serbian grooming phrases appear (the model under-fires on
+            // blatant Serbian). Keywords can only RAISE the level, never lower it.
+            if (kw != null && rank(kw.level) > rank(level)) {
+                level = kw.level;
+                score = Math.max(score, floorScore(kw.level));
+                reasons.add(kw.category);
+            }
+
+            Log.i(TAG, "window scored: level=" + level + " top=" + top
+                    + (kw != null ? " kw=" + kw.level : ""));
             return new RiskAssessment(score, level, reasons, actionFor(level));
         } catch (Exception error) {
             Log.w(TAG, "inference failed", error);
-            return null;
+            // Even if inference fails, honor the keyword safety-net.
+            return kw != null ? keywordAssessment(kw, "inference failed") : null;
         }
+    }
+
+    private RiskAssessment keywordAssessment(KeywordSignals.Result kw, String note) {
+        Log.i(TAG, "keyword floor: level=" + kw.level + " (" + note + ")");
+        List<String> reasons = new ArrayList<>();
+        reasons.add(kw.category);
+        return new RiskAssessment(floorScore(kw.level), kw.level, reasons, actionFor(kw.level));
+    }
+
+    private static int rank(String level) {
+        if ("high".equals(level)) return 3;
+        if ("medium".equals(level)) return 2;
+        if ("low".equals(level)) return 1;
+        return 0;
+    }
+
+    private static int floorScore(String level) {
+        if ("high".equals(level)) return 72;
+        if ("medium".equals(level)) return 48;
+        if ("low".equals(level)) return 22;
+        return 0;
     }
 
     private String levelFor(float top) {
