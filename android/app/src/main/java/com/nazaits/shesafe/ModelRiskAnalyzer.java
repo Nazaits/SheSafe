@@ -30,6 +30,10 @@ public class ModelRiskAnalyzer extends RiskAnalyzer {
     private static final float MEDIUM_THRESHOLD = 0.35f;
     private static final float HIGH_THRESHOLD = 0.55f;
 
+    // When false, the Serbian keyword safety-net is bypassed so we can measure the neural model's
+    // detection ON ITS OWN (a diagnostic toggle used during device testing). Shipped value: true.
+    private static final boolean USE_KEYWORDS = true;
+
     private static final String[] CATEGORY_COPY = {
             "Intense affection pressure pattern (love bombing)",
             "Secrecy pressure pattern",
@@ -70,8 +74,9 @@ public class ModelRiskAnalyzer extends RiskAnalyzer {
         if (window == null || window.trim().isEmpty()) {
             return null;
         }
-        // Serbian grooming keyword safety-net — evaluated regardless of the model.
-        KeywordSignals.Result kw = KeywordSignals.assess(window);
+        // Serbian grooming keyword safety-net — evaluated regardless of the model, unless the
+        // USE_KEYWORDS test toggle disables it so we can measure the model on its own.
+        KeywordSignals.Result kw = USE_KEYWORDS ? KeywordSignals.assess(window) : null;
 
         if (model == null) {
             // Model unavailable: fall back to the keyword net alone so blatant phrases still fire.

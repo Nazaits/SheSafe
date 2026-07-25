@@ -70,6 +70,20 @@ public class PetOverlayController {
     private boolean blinking = false;
     private boolean running = false;
 
+    // Pixel-art warning popup shown under Sena on the two risky states (concern, protect). It lives
+    // in its OWN overlay window so showing it never nudges Sena's position, and auto-dismisses.
+    private final Map<String, Drawable> warnings = new HashMap<>();
+    private ImageView warningView;
+    private WindowManager.LayoutParams warningParams;
+    private View closeView;                          // small touchable hit-area over the baked ✕
+    private WindowManager.LayoutParams closeParams;
+    private WindowManager.LayoutParams bubbleParams;
+    private int spriteW;
+    private int spriteH;
+    // Where the baked ✕ sits inside the box, as a fraction of the box (top-right of the header).
+    private static final float CLOSE_FX = 0.94f;
+    private static final float CLOSE_FY = 0.16f;
+
     public PetOverlayController(AccessibilityService service) {
         this.service = service;
         this.windowManager = (WindowManager) service.getSystemService(AccessibilityService.WINDOW_SERVICE);
@@ -93,6 +107,7 @@ public class PetOverlayController {
 
     public void hide() {
         stopAnimation();
+        hideWarning();
         if (bubble != null) {
             windowManager.removeView(bubble);
             bubble = null;
@@ -110,6 +125,7 @@ public class PetOverlayController {
 
     private void setState(String next) {
         ensureBubble();
+        boolean changed = !next.equals(this.state);
         this.state = next;
         this.curLoop = loops.get(next);
         this.curBlink = blinks.get(next);
@@ -123,6 +139,7 @@ public class PetOverlayController {
             statusText.setText(LABEL.containsKey(next) ? LABEL.get(next) : "");
             statusText.setTextColor(COLOR.containsKey(next) ? COLOR.get(next) : Color.WHITE);
         }
+        updateWarning(next, changed);
     }
 
     private void ensureBubble() {
@@ -133,6 +150,8 @@ public class PetOverlayController {
         float density = res.getDisplayMetrics().density;
         int spriteW = Math.round(112 * density);
         int spriteH = Math.round(spriteW * 65f / 52f); // sprite is 52x65
+        this.spriteW = spriteW;
+        this.spriteH = spriteH;
 
         bubble = new LinearLayout(service);
         bubble.setOrientation(LinearLayout.VERTICAL);
@@ -169,6 +188,7 @@ public class PetOverlayController {
             params.x = metrics.widthPixels - spriteW - Math.round(16 * density);
             params.y = Math.round(metrics.heightPixels * 0.60f);
         }
+        this.bubbleParams = params;
         windowManager.addView(bubble, params);
         attachDrag(params, metrics);
 
@@ -215,6 +235,7 @@ public class PetOverlayController {
                             savedY = params.y;
                             if (bubble != null) {
                                 windowManager.updateViewLayout(bubble, params);
+                                repositionWarning();
                             }
                         }
                         return true;
@@ -290,6 +311,8 @@ public class PetOverlayController {
             loops.put(st, frames.toArray(new Drawable[0]));
             blinks.put(st, loadAsset(am, res, "sena/" + st + "_blink.png"));
         }
+        warnings.put("concern", loadAsset(am, res, "sena/warn_concern.png"));
+        warnings.put("protect", loadAsset(am, res, "sena/warn_protect.png"));
     }
 
     private Drawable loadAsset(AssetManager am, Resources res, String path) {
@@ -305,6 +328,109 @@ public class PetOverlayController {
             return d;
         } catch (IOException error) {
             return null;
+        }
+    }
+
+    // ---- pixel-art warning popup (concern / protect) ----
+
+    /** Pop the warning when Sena FIRST enters a risky state; clear it when she leaves both. */
+    private void updateWarning(String next, boolean changed) {
+        boolean risky = "concern".equals(next) || "protect".equals(next);
+        if (risky && changed) {
+            showWarning(next);
+        } else if (!risky) {
+            hideWarning();
+        }
+    }
+
+    private void showWarning(String forState) {
+        Drawable art = warnings.get(forState);
+        if (art == null || bubbleParams == null) {
+            return;
+        }
+        float density = service.getResources().getDisplayMetrics().density;
+        int warnW = Math.round(250 * density);
+        int warnH = Math.round(warnW * 192f / 526f); // native box is 526x192
+        if (warningView == null) {
+            // The box is visual only — NOT touchable — so it never blocks taps on the chat beneath.
+            warningView = new ImageView(service);
+            warningView.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            warningParams = new WindowManager.LayoutParams(
+                    warnW, warnH,
+                    WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                            | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                            | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                    PixelFormat.TRANSLUCENT);
+            warningParams.gravity = Gravity.TOP | Gravity.START;
+            windowManager.addView(warningView, warningParams);
+
+            // A small transparent, TOUCHABLE hit-area over the baked ✕ — the only way to dismiss it.
+            int hit = Math.round(46 * density);
+            closeView = new View(service);
+            closeView.setOnClickListener(v -> hideWarning());
+            closeParams = new WindowManager.LayoutParams(
+                    hit, hit,
+                    WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                            | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                    PixelFormat.TRANSLUCENT);
+            closeParams.gravity = Gravity.TOP | Gravity.START;
+            windowManager.addView(closeView, closeParams);
+        }
+        warningView.setImageDrawable(art);
+        repositionWarning();
+        // No auto-dismiss: the popup stays until the user taps the ✕.
+    }
+
+    /** Keep the popup centered under Sena (called on show and while she's dragged). */
+    private void repositionWarning() {
+        if (warningView == null || warningParams == null || bubbleParams == null) {
+            return;
+        }
+        DisplayMetrics metrics = service.getResources().getDisplayMetrics();
+        int warnW = warningParams.width;
+        int warnH = warningParams.height;
+        int x = bubbleParams.x + spriteW / 2 - warnW / 2;
+        x = Math.max(0, Math.min(x, metrics.widthPixels - warnW));
+        // ABOVE Sena, so the box's downward tail points at her; clamp to the top edge.
+        int y = Math.max(0, bubbleParams.y - warnH - Math.round(6 * metrics.density));
+        warningParams.x = x;
+        warningParams.y = y;
+        try {
+            windowManager.updateViewLayout(warningView, warningParams);
+        } catch (IllegalArgumentException ignored) {
+            // view is not attached
+        }
+        if (closeView != null && closeParams != null) {
+            closeParams.x = x + Math.round(CLOSE_FX * warnW) - closeParams.width / 2;
+            closeParams.y = y + Math.round(CLOSE_FY * warnH) - closeParams.height / 2;
+            try {
+                windowManager.updateViewLayout(closeView, closeParams);
+            } catch (IllegalArgumentException ignored) {
+                // view is not attached
+            }
+        }
+    }
+
+    private void hideWarning() {
+        if (warningView != null) {
+            try {
+                windowManager.removeView(warningView);
+            } catch (IllegalArgumentException ignored) {
+                // already removed
+            }
+            warningView = null;
+            warningParams = null;
+        }
+        if (closeView != null) {
+            try {
+                windowManager.removeView(closeView);
+            } catch (IllegalArgumentException ignored) {
+                // already removed
+            }
+            closeView = null;
+            closeParams = null;
         }
     }
 

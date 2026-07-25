@@ -1,7 +1,10 @@
 package com.nazaits.shesafe;
 
 import android.accessibilityservice.AccessibilityService;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.graphics.Rect;
 import android.os.Build;
 import android.os.Handler;
@@ -31,11 +34,8 @@ public class SheSafeAccessibilityService extends AccessibilityService {
     private RiskAnalyzer analyzer;
     private ArchiveRiskScorer archiveScorer;
     private ConversationDetector conversationDetector;
-    private String activeMonitoredPackage;
-    // Overlay state is driven ONLY by the neural score of the conversation the
-    // user is currently viewing — never by the per-event regex pass, which
-    // flickered the cat to "medium" on any keyword-bearing frame. These two
-    // fields are touched only on the accessibility/main thread.
+    // Overlay state is driven ONLY by the neural score of the conversation the user is currently
+    // viewing. These fields are touched ONLY on the scrape thread (scrapeExecutor, declared below).
     private String currentConversation;
     private RiskAssessment currentAssessment;
     // Last neural assessment per conversation, so re-opening a chat shows its
@@ -49,14 +49,93 @@ public class SheSafeAccessibilityService extends AccessibilityService {
     // Throttle the expensive per-event work (tree walks + archiving) to a few times a second.
     private static final long HEAVY_THROTTLE_MS = 300L;
     private long lastHeavyMs = 0L;
-    // Watchdog: while Sena is visible, re-check every ~200ms whether we're still inside a DM, so
-    // she hides fast even on low-event screens like reels (which barely emit accessibility events).
+    // The screen read — getRootInActiveWindow + the node-tree walk — is a BINDER call into the
+    // observed app's process. While Instagram is busy loading/animating a DM, those calls BLOCK the
+    // caller for up to a couple of seconds. So the whole read runs on this single background thread,
+    // NEVER the UI thread — the main thread stays free to animate Sena and to show/hide her promptly.
+    // (This was the real cause of the "everything lags for seconds" behaviour on-device.)
+    private final ExecutorService scrapeExecutor = Executors.newSingleThreadExecutor();
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    // Coalesce: at most one scan queued at a time, so an event burst collapses to a single read.
+    private final java.util.concurrent.atomic.AtomicBoolean scanQueued =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
+    // Mirror of overlay visibility, readable off the main thread (the overlay itself is only ever
+    // touched on the main thread). Drives the show/hide decisions made on the scrape thread.
+    private volatile boolean senaShown = false;
+
+    // Watchdog: while Sena is visible, re-check every ~WATCHDOG_MS whether we're still inside a DM,
+    // so she hides fast even on low-event screens like reels. This timer is cheap (main thread) — it
+    // just pokes a scrape-thread scan; it does no node work itself.
     private static final long WATCHDOG_MS = 200L;
     private final Handler watchdogHandler = new Handler(Looper.getMainLooper());
     // Hide only after "not in a chat" holds for this long, so a single flaky detection frame
-    // (or a momentary null window root) can't pop Sena off and straight back on.
-    private static final long HIDE_GRACE_MS = 350L;
+    // (or a momentary null window root) can't pop Sena off and straight back on. Scrape-thread only.
+    private static final long HIDE_GRACE_MS = 200L;
     private long notChatSince = 0L;
+
+    // ---------------------------------------------------------------------------------------------
+    // DEV DEMO HARNESS — summon Sena and cycle her states WITHOUT Instagram, for testing on an
+    // emulator. Triggered by the "DEMO SENA (DEV)" button in the dashboard (a same-app broadcast).
+    // Remove this block + the button in MainActivity/activity_main.xml before a real release.
+    public static final String ACTION_DEV_DEMO = "com.nazaits.shesafe.DEV_DEMO";
+    private static final String[] DEMO_LEVELS = {"calm", "low", "medium", "high"};
+    private static final long DEMO_STEP_MS = 2600L;
+    private volatile boolean demoMode = false;
+    private int demoIndex = 0;
+    private final Handler demoHandler = new Handler(Looper.getMainLooper());
+    private final BroadcastReceiver demoReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            String mode = intent.getStringExtra("mode");
+            if ("stop".equals(mode)) {
+                stopDemo();
+            } else if ("start".equals(mode)) {
+                startDemo();
+            } else if (demoMode) {
+                stopDemo();
+            } else {
+                startDemo();
+            }
+        }
+    };
+    private final Runnable demoRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (!demoMode || overlay == null) {
+                return;
+            }
+            String level = DEMO_LEVELS[demoIndex % DEMO_LEVELS.length];
+            demoIndex++;
+            overlay.showRisk(new RiskAssessment(0, level,
+                    java.util.Arrays.asList("DEV demo"), "demo"));
+            demoHandler.postDelayed(this, DEMO_STEP_MS);
+        }
+    };
+
+    private void startDemo() {
+        if (overlay == null) {
+            return;
+        }
+        demoMode = true;
+        // Suspend the normal show/hide machinery so it can't fight the demo overlay.
+        watchdogHandler.removeCallbacks(chatWatchdog);
+        scanQueued.set(false);
+        demoIndex = 0;
+        demoHandler.removeCallbacks(demoRunnable);
+        demoHandler.post(demoRunnable);
+        Log.i(TAG, "DEV demo started");
+    }
+
+    private void stopDemo() {
+        demoMode = false;
+        demoHandler.removeCallbacks(demoRunnable);
+        senaShown = false;
+        if (overlay != null) {
+            overlay.hide();
+        }
+        Log.i(TAG, "DEV demo stopped");
+    }
+    // ------------------------------------------------------------------ end DEV DEMO HARNESS ------
 
     @Override
     protected void onServiceConnected() {
@@ -74,64 +153,95 @@ public class SheSafeAccessibilityService extends AccessibilityService {
             if (contact == null) {
                 return;
             }
-            assessmentByConversation.put(contact, assessment);
-            // Only the conversation currently on screen may drive the cat; a
-            // background re-score of some other contact must not hijack it.
-            if (contact.equals(currentConversation)) {
-                currentAssessment = assessment;
-                if (overlay != null) {
-                    overlay.showRisk(assessment);
+            // Re-post onto the scrape thread so the shared detection state (assessmentByConversation,
+            // currentConversation, currentAssessment) is only ever touched there. The overlay call is
+            // marshalled back to the main thread inside showOverlay.
+            scrapeExecutor.execute(() -> {
+                assessmentByConversation.put(contact, assessment);
+                // Only the conversation currently on screen may drive the cat; a background re-score
+                // of some other contact must not hijack it.
+                if (contact.equals(currentConversation)) {
+                    currentAssessment = assessment;
+                    showOverlay(assessment);
                 }
-            }
+            });
         });
         conversationDetector = new ConversationDetector();
+
+        // DEV DEMO HARNESS: listen for the dashboard's demo toggle (same-app broadcast). Remove for release.
+        IntentFilter demoFilter = new IntentFilter(ACTION_DEV_DEMO);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(demoReceiver, demoFilter, Context.RECEIVER_NOT_EXPORTED);
+        } else {
+            registerReceiver(demoReceiver, demoFilter);
+        }
     }
 
     @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
-        if (event == null) {
-            return;
+        if (event == null || demoMode) {
+            return; // DEV demo owns the overlay; ignore live screen events while it runs.
         }
+        CharSequence pkg = event.getPackageName();
+        String packageName = pkg == null ? null : pkg.toString();
+        // Only bother scanning when there's a decision to make: we're on a monitored app (maybe a
+        // chat → show), or Sena is already up (maybe we left → hide). Otherwise ignore. This handler
+        // stays trivially cheap so accessibility-event delivery is never blocked; the actual read is
+        // done on the scrape thread.
+        if (MonitoredApps.isMonitored(packageName) || senaShown) {
+            postScan();
+        }
+    }
 
-        String packageName = event.getPackageName() == null
-                ? null
-                : event.getPackageName().toString();
+    /** Queue one screen read on the scrape thread, coalescing an event burst to a single pending scan. */
+    private void postScan() {
+        if (scanQueued.compareAndSet(false, true)) {
+            scrapeExecutor.execute(scanTask);
+        }
+    }
 
-        if (!MonitoredApps.isMonitored(packageName)) {
-            // An unmonitored window came to the front (home screen, another app, or the on-screen
-            // keyboard). Hide Sena only if the monitored app is genuinely gone from the screen —
-            // checking the window list keeps the keyboard popping up over a chat from wrongly
-            // hiding her.
-            if (event.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
-                    && activeMonitoredPackage != null
-                    && !isMonitoredAppOnScreen()) {
-                activeMonitoredPackage = null;
-                currentConversation = null;
-                currentAssessment = null;
-                notChatSince = 0L;
-                if (overlay != null && overlay.isVisible()) {
-                    overlay.hide();
-                }
+    private final Runnable scanTask = new Runnable() {
+        @Override
+        public void run() {
+            scanQueued.set(false);
+            if (demoMode) {
+                return;
             }
-            return;
+            try {
+                processScreen();
+            } catch (Throwable error) {
+                Log.w(TAG, "screen read failed", error);
+            }
         }
+    };
 
-        activeMonitoredPackage = packageName;
-
-        // Detection (which DM we're in → show/hide) runs on EVERY event, so leaving a chat hides
-        // her instantly. Only the expensive archiving further down is throttled.
+    /**
+     * One consolidated read of what's on screen — detect the chat, decide show/hide, and (throttled)
+     * archive. Runs ONLY on {@link #scrapeExecutor}; every overlay change is marshalled to the main
+     * thread via {@link #showOverlay}/{@link #hideOverlay}. The binder tree-walk here may block for a
+     * while when Instagram is busy — that's fine, it's off the UI thread.
+     */
+    private void processScreen() {
         List<String> texts = new ArrayList<>();
-        collectEventText(event, texts);
-
+        String packageName = null;
         AccessibilityNodeInfo root = getRootInActiveWindow();
         if (root != null) {
             CharSequence rootPackage = root.getPackageName();
-            if (rootPackage != null && !MonitoredApps.isMonitored(rootPackage.toString())) {
-                root.recycle();
-                return;
+            packageName = rootPackage == null ? null : rootPackage.toString();
+            if (MonitoredApps.isMonitored(packageName)) {
+                collectText(root, texts, new HashSet<>());
             }
-            collectText(root, texts, new HashSet<>());
             root.recycle();
+        }
+
+        if (!MonitoredApps.isMonitored(packageName)) {
+            // Foreground isn't a monitored app (or the window was momentarily null). Hide only if the
+            // monitored app is genuinely gone from the whole screen — the keyboard opening over a DM
+            // keeps Instagram in the window list, so this won't wrongly hide her.
+            if (senaShown && !isMonitoredAppOnScreen()) {
+                leaveApp();
+            }
+            return;
         }
 
         if (texts.isEmpty()) {
@@ -146,8 +256,8 @@ public class SheSafeAccessibilityService extends AccessibilityService {
             return;
         }
 
-        // Confirmed inside a chat — cancel any pending hide and keep the watchdog alive so she
-        // still hides fast the moment we leave, even if Instagram stops emitting events.
+        // Confirmed inside a chat — cancel any pending hide and keep the watchdog alive so she still
+        // hides fast the moment we leave, even if Instagram stops emitting events.
         notChatSince = 0L;
         armWatchdog();
 
@@ -160,18 +270,12 @@ public class SheSafeAccessibilityService extends AccessibilityService {
             archiveScorer.requestScore(conversation);
         }
 
-        // Inside a chat: make sure Sena is present, in this conversation's last-known state —
-        // this both shows her on entry and re-shows her if she was torn down (interrupt/rebind).
-        if (overlay != null && (!overlay.isVisible() || conversationChanged)) {
-            if (currentAssessment != null) {
-                overlay.showRisk(currentAssessment);
-            } else {
-                overlay.showCalm();
-            }
+        // Show her on entry, or re-show in this conversation's last-known state on a chat switch.
+        if (!senaShown || conversationChanged) {
+            showOverlay(currentAssessment);
         }
 
-        // Throttle the heavy capture/persist work (second tree walk + file I/O) to a few times a
-        // second so it never saturates the main thread; detection + show/hide above run every frame.
+        // Throttle the heavy capture/archive work (second tree walk + file I/O) to a few times a second.
         long now = System.currentTimeMillis();
         if (now - lastHeavyMs < HEAVY_THROTTLE_MS) {
             return;
@@ -184,103 +288,99 @@ public class SheSafeAccessibilityService extends AccessibilityService {
             archiveInstagramMessages(conversation);
         }
 
-        List<MessageEvent> currentBatch = new ArrayList<>();
         List<MessageEvent> toPersist = new ArrayList<>();
-
         for (String text : texts) {
             if (MessageClassifier.isMessageLike(text)) {
                 MessageEvent message = new MessageEvent(
-                        "Open chat risk",
-                        text,
-                        sourceApp,
-                        conversation,
-                        null
-                );
-                currentBatch.add(message);
-                RiskAssessment singleMessageRisk = analyzer.assess(java.util.Arrays.asList(message));
-                if (singleMessageRisk.score >= 15) {
+                        "Open chat risk", text, sourceApp, conversation, null);
+                if (analyzer.assess(java.util.Arrays.asList(message)).score >= 15) {
                     toPersist.add(message);
                 }
             }
         }
         if (!toPersist.isEmpty()) {
-            // Dashboard-store writes also go off the main thread.
             persistExecutor.submit(() -> {
                 for (MessageEvent message : toPersist) {
                     store.append(message);
                 }
             });
         }
-
-        Log.d(TAG, "Captured " + texts.size() + " text values from "
-                + packageName + ", evaluated " + currentBatch.size()
-                + " open-chat candidates and persisted risky text only");
-        // Overlay is intentionally NOT updated here — the neural ArchiveRiskScorer
-        // drives it off the archive-update broadcast (stable, debounced).
     }
 
+    /** Show Sena (marshalled to the main thread); records visibility for the off-thread decisions. */
+    private void showOverlay(RiskAssessment assessment) {
+        senaShown = true;
+        mainHandler.post(() -> {
+            // Re-check senaShown: if a hide/teardown was posted after this show, honour it (FIFO) and
+            // don't re-add the bubble after it was torn down.
+            if (overlay == null || !senaShown) {
+                return;
+            }
+            if (assessment != null) {
+                overlay.showRisk(assessment);
+            } else {
+                overlay.showCalm();
+            }
+        });
+    }
+
+    /** Hide Sena (marshalled to the main thread) and stop the watchdog. */
+    private void hideOverlay() {
+        senaShown = false;
+        watchdogHandler.removeCallbacks(chatWatchdog);
+        mainHandler.post(() -> {
+            if (overlay != null) {
+                overlay.hide();
+            }
+        });
+    }
+
+    /** We left the monitored app entirely — clear conversation state and hide. */
+    private void leaveApp() {
+        currentConversation = null;
+        currentAssessment = null;
+        notChatSince = 0L;
+        hideOverlay();
+    }
+
+    // While Sena is up, poke a scrape-thread scan every WATCHDOG_MS so she still hides quickly on
+    // screens that stop emitting events (e.g. reels). Cheap: does no node work on the main thread.
     private final Runnable chatWatchdog = new Runnable() {
         @Override
         public void run() {
-            if (overlay == null || !overlay.isVisible()) {
+            if (!senaShown) {
                 return; // nothing to guard
             }
-            if (isCurrentlyInChat()) {
-                notChatSince = 0L;
-            } else if (maybeHide()) {
-                return; // hidden after the grace — stop watching until she's shown again
-            }
+            postScan();
             watchdogHandler.postDelayed(this, WATCHDOG_MS);
         }
     };
 
     /**
-     * Hide Sena only once "not in a chat" has held for {@link #HIDE_GRACE_MS}, so a single flaky
-     * frame (bad detection, momentary null root) can't pop her off and back on. Returns true if
-     * she was actually hidden.
+     * Hide Sena once "not in a chat" has held for {@link #HIDE_GRACE_MS}, so a single flaky frame
+     * (bad detection, momentary null root) can't pop her off and back on. Scrape thread only.
      */
-    private boolean maybeHide() {
-        if (overlay == null || !overlay.isVisible()) {
-            return false;
+    private void maybeHide() {
+        if (!senaShown) {
+            return;
         }
         long now = System.currentTimeMillis();
         if (notChatSince == 0L) {
             notChatSince = now;
-            return false;
+            return;
         }
         if (now - notChatSince >= HIDE_GRACE_MS) {
-            overlay.hide();
+            hideOverlay();
             currentConversation = null;
+            currentAssessment = null;
             notChatSince = 0L;
-            return true;
         }
-        return false;
     }
 
-    /** Keep the hide-watchdog running while Sena is on screen (idempotent). */
+    /** Keep the hide-watchdog running while Sena is on screen (idempotent). Handler is thread-safe. */
     private void armWatchdog() {
         watchdogHandler.removeCallbacks(chatWatchdog);
         watchdogHandler.postDelayed(chatWatchdog, WATCHDOG_MS);
-    }
-
-    /** Fresh check of the active window: are we inside a monitored-app chat thread right now? */
-    private boolean isCurrentlyInChat() {
-        AccessibilityNodeInfo root = getRootInActiveWindow();
-        if (root == null) {
-            return false;
-        }
-        try {
-            CharSequence pkg = root.getPackageName();
-            if (pkg == null || !MonitoredApps.isMonitored(pkg.toString())) {
-                return false;
-            }
-            List<String> texts = new ArrayList<>();
-            collectText(root, texts, new HashSet<>());
-            return conversationDetector.isChatThread(
-                    MonitoredApps.friendlyName(pkg.toString()), texts);
-        } finally {
-            root.recycle();
-        }
     }
 
     /** True if any window currently on screen belongs to a monitored app (e.g. Instagram). */
@@ -294,27 +394,31 @@ public class SheSafeAccessibilityService extends AccessibilityService {
         if (windows == null) {
             return false;
         }
+        boolean found = false;
         for (AccessibilityWindowInfo window : windows) {
-            AccessibilityNodeInfo root = window.getRoot();
-            if (root == null) {
-                continue;
+            if (!found) {
+                AccessibilityNodeInfo root = window.getRoot();
+                if (root != null) {
+                    CharSequence pkg = root.getPackageName();
+                    if (pkg != null && MonitoredApps.isMonitored(pkg.toString())) {
+                        found = true;
+                    }
+                    root.recycle();
+                }
             }
-            CharSequence pkg = root.getPackageName();
-            boolean monitored = pkg != null && MonitoredApps.isMonitored(pkg.toString());
-            root.recycle();
-            if (monitored) {
-                return true;
-            }
+            window.recycle();
         }
-        return false;
+        return found;
     }
 
     @Override
     public void onInterrupt() {
-        // The overlay is torn down, so drop the active-app tracker too — otherwise the next
-        // event in the same app looks like "already entered" and the cat never comes back.
-        activeMonitoredPackage = null;
+        // onInterrupt runs on the main thread, so the overlay can be torn down directly here.
         watchdogHandler.removeCallbacks(chatWatchdog);
+        demoMode = false;
+        demoHandler.removeCallbacks(demoRunnable);
+        senaShown = false;
+        scanQueued.set(false);
         if (overlay != null) {
             overlay.hide();
         }
@@ -322,6 +426,7 @@ public class SheSafeAccessibilityService extends AccessibilityService {
 
     @Override
     public void onDestroy() {
+        senaShown = false;
         if (overlay != null) {
             overlay.hide();
         }
@@ -329,15 +434,15 @@ public class SheSafeAccessibilityService extends AccessibilityService {
             archiveScorer.close();
         }
         watchdogHandler.removeCallbacks(chatWatchdog);
+        demoHandler.removeCallbacks(demoRunnable);
+        try {
+            unregisterReceiver(demoReceiver);
+        } catch (IllegalArgumentException ignored) {
+            // Receiver was never registered (service torn down before onServiceConnected).
+        }
+        scrapeExecutor.shutdown();
         persistExecutor.shutdown();
         super.onDestroy();
-    }
-
-    private void collectEventText(AccessibilityEvent event, List<String> output) {
-        for (CharSequence item : event.getText()) {
-            addText(item, output);
-        }
-        addText(event.getContentDescription(), output);
     }
 
     private void collectText(
@@ -520,16 +625,6 @@ public class SheSafeAccessibilityService extends AccessibilityService {
             this.sender = sender;
             this.top = top;
             this.left = left;
-        }
-    }
-
-    private void addText(CharSequence text, List<String> output) {
-        if (text == null || output.size() >= MAX_NODE_TEXTS) {
-            return;
-        }
-        String value = text.toString().trim();
-        if (!value.isEmpty() && value.length() <= 500) {
-            output.add(value);
         }
     }
 

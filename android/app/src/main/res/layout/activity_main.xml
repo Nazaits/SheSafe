@@ -84,6 +84,14 @@
             android:layout_height="wrap_content"
             android:text="Open Notification Access Settings" />
 
+        <!-- DEV harness: summon Sena to test her look + animation without Instagram. Remove for release. -->
+        <Button
+            android:id="@+id/demoButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="DEMO SENA (DEV)" />
+
         <TextView
             android:id="@+id/signalsText"
             android:layout_width="match_parent"

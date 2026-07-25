@@ -60,7 +60,34 @@ public class MainActivity extends Activity {
         accessibilityButton.setOnClickListener(view -> openSettings(Settings.ACTION_ACCESSIBILITY_SETTINGS));
         notificationButton.setOnClickListener(view -> openSettings(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS));
 
+        // DEV harness: summon Sena to test her look + animation without Instagram. Remove for release.
+        Button demoButton = findViewById(R.id.demoButton);
+        demoButton.setOnClickListener(view -> toggleDemo(demoButton));
+        // Lets an emulator/adb auto-start the demo:
+        //   am start -n <pkg>/com.nazaits.shesafe.MainActivity --ez autodemo true
+        if (getIntent() != null && getIntent().getBooleanExtra("autodemo", false)) {
+            demoButton.postDelayed(demoButton::performClick, 900);
+        }
+
         renderAssessment();
+    }
+
+    // DEV harness: toggles the accessibility service's demo mode via a same-app broadcast, so Sena
+    // appears on any screen and cycles calm -> notice -> concern -> protect. Remove before release.
+    private boolean demoOn = false;
+
+    private void toggleDemo(Button demoButton) {
+        demoOn = !demoOn;
+        Intent intent = new Intent(SheSafeAccessibilityService.ACTION_DEV_DEMO);
+        intent.setPackage(getPackageName());
+        intent.putExtra("mode", demoOn ? "start" : "stop");
+        sendBroadcast(intent);
+        demoButton.setText(demoOn ? "STOP SENA DEMO" : "DEMO SENA (DEV)");
+        if (demoOn && !isMonitoringOn()) {
+            Toast.makeText(this,
+                    "Enable \"SheSafe visible chat reader\" in Accessibility first, then tap Demo again.",
+                    Toast.LENGTH_LONG).show();
+        }
     }
 
     private void clearLogs() {
