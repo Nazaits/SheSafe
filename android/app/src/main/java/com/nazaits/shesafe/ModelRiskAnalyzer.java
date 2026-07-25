@@ -30,9 +30,9 @@ public class ModelRiskAnalyzer extends RiskAnalyzer {
     private static final float MEDIUM_THRESHOLD = 0.35f;
     private static final float HIGH_THRESHOLD = 0.55f;
 
-    // When false, the Serbian keyword safety-net is bypassed so we can measure the neural model's
-    // detection ON ITS OWN (a diagnostic toggle used during device testing). Shipped value: true.
-    private static final boolean USE_KEYWORDS = true;
+    // Keyword safety-net toggle. OFF by choice: detection runs on the neural model ALONE; the
+    // Serbian keyword net is bypassed. Flip to true to re-enable the keyword risk floor.
+    private static final boolean USE_KEYWORDS = false;
 
     private static final String[] CATEGORY_COPY = {
             "Intense affection pressure pattern (love bombing)",
